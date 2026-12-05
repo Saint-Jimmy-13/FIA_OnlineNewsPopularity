@@ -45,6 +45,12 @@ class MyDecisionTreeClassifier:
         max_features: Optional[int] = None,
         random_state: Optional[int] = None,
     ) -> None:
+        if max_depth < 0:
+            raise ValueError("max_depth must be non-negative.")
+        if min_samples_split < 2:
+            raise ValueError("min_samples_split must be at least 2.")
+        if max_features is not None and max_features < 1:
+            raise ValueError("max_features must be at least 1 or None.")
         self.max_depth = max_depth
         self.min_samples_split = min_samples_split
         self.max_features = max_features
@@ -135,7 +141,8 @@ class MyDecisionTreeClassifier:
             if self.max_features is None
             else min(self.max_features, n_features)
         )
-        assert self._rng is not None
+        if self._rng is None:
+            raise RuntimeError("Random number generator is not initialized.")
         candidate_features = self._rng.choice(n_features, size=n_select, replace=False)
 
         best_feat, best_thresh, best_gain = self._best_split(X, y, candidate_features)
@@ -163,14 +170,18 @@ class MyDecisionTreeClassifier:
     def _traverse_tree(self, x: np.ndarray, node: MyNode) -> int:
         curr = node
         while not curr.is_leaf():
-            assert curr.feature is not None and curr.threshold is not None
+            if curr.feature is None or curr.threshold is None:
+                raise RuntimeError("Corrupted internal node: missing feature or threshold.")
             if x[curr.feature] <= curr.threshold:
-                assert curr.left is not None
+                if curr.left is None:
+                    raise RuntimeError("Corrupted internal node: missing left child.")
                 curr = curr.left
             else:
-                assert curr.right is not None
+                if curr.right is None:
+                    raise RuntimeError("Corrupted internal node: missing right child.")
                 curr = curr.right
-        assert curr.value is not None
+        if curr.value is None:
+            raise RuntimeError("Corrupted leaf node: missing class value.")
         return curr.value
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "MyDecisionTreeClassifier":

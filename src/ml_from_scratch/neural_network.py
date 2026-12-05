@@ -166,6 +166,14 @@ class _BaseNeuralNetwork:
             return 0.0
         return 0.5 * self.alpha * float(sum(np.sum(w ** 2) for w in self.weights_))
 
+    def _validate_input(self, X: np.ndarray) -> np.ndarray:
+        X_arr = np.asarray(X, dtype=np.float64)
+        if X_arr.ndim != 2 or X_arr.shape[1] != self.input_size:
+            raise ValueError(
+                f"Expected 2D input with {self.input_size} features, got shape {X_arr.shape}."
+            )
+        return X_arr
+
     def fit(
         self,
         X: np.ndarray,
@@ -179,11 +187,15 @@ class _BaseNeuralNetwork:
         eps: float = 1e-8,
         clip_grad: Optional[float] = None,
     ) -> "_BaseNeuralNetwork":
+        if learning_rate <= 0:
+            raise ValueError("learning_rate must be positive.")
+        if epochs < 1:
+            raise ValueError("epochs must be at least 1.")
         opt = optimizer.lower()
         if opt not in {"sgd", "adam"}:
             raise ValueError("optimizer must be 'sgd' or 'adam'.")
 
-        X_arr = np.asarray(X, dtype=np.float64)
+        X_arr = self._validate_input(X)
         y_col = np.asarray(y, dtype=np.float64).reshape(-1, self.output_size)
         n_samples = X_arr.shape[0]
         rng = np.random.default_rng(self.random_state)
@@ -204,7 +216,6 @@ class _BaseNeuralNetwork:
                     w_grads, b_grads, learning_rate, opt,
                     m_w, v_w, m_b, v_b, step, beta1, beta2, eps, clip_grad,
                 )
-                self.loss_history_.append(self._compute_loss(y_col, activations[-1]))
             else:
                 perm = rng.permutation(n_samples)
                 for start in range(0, n_samples, batch_size):
@@ -218,8 +229,9 @@ class _BaseNeuralNetwork:
                         w_grads, b_grads, learning_rate, opt,
                         m_w, v_w, m_b, v_b, step, beta1, beta2, eps, clip_grad,
                     )
-                full_activations, _ = self._forward_pass(X_arr)
-                self.loss_history_.append(self._compute_loss(y_col, full_activations[-1]))
+            # Consistently record post-epoch training loss for both full-batch and mini-batch
+            full_activations, _ = self._forward_pass(X_arr)
+            self.loss_history_.append(self._compute_loss(y_col, full_activations[-1]))
 
         return self
 
@@ -298,7 +310,7 @@ class MyNeuralNetworkRegressor(_BaseNeuralNetwork):
         return (y_pred - y_true) / y_true.shape[0]
 
     def predict(self, X: np.ndarray) -> np.ndarray:
-        X_arr = np.asarray(X, dtype=np.float64)
+        X_arr = self._validate_input(X)
         activations, _ = self._forward_pass(X_arr)
         out = activations[-1]
         return out.ravel() if self.output_size == 1 else out
@@ -341,7 +353,7 @@ class MyNeuralNetworkClassifier(_BaseNeuralNetwork):
         return (y_pred - y_true) / y_true.shape[0]
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
-        X_arr = np.asarray(X, dtype=np.float64)
+        X_arr = self._validate_input(X)
         activations, _ = self._forward_pass(X_arr)
         out = activations[-1]
         return out.ravel() if self.output_size == 1 else out

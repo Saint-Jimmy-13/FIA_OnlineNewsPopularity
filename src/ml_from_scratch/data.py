@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import shutil
 from typing import Optional
+from urllib.parse import urlparse
 import urllib.request
 import zipfile
 
@@ -65,20 +67,49 @@ class DatasetSplit:
     y_val: Optional[np.ndarray] = None
 
 
-def download_dataset(data_dir: str | Path = "data") -> Path:
-    """Download and extract the UCI Online News Popularity dataset if missing."""
+def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """Safely extract a zip archive while blocking path traversal (Zip Slip)."""
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            member_path = Path(member.filename)
+            if member_path.is_absolute():
+                raise ValueError(f"Unsafe absolute path in archive: {member.filename}")
+            target_path = (dest_resolved / member_path).resolve()
+            if not target_path.is_relative_to(dest_resolved):
+                raise ValueError(f"Unsafe path traversal in archive: {member.filename}")
+        zf.extractall(dest_resolved)
+
+
+def download_dataset(
+    data_dir: str | Path = "data",
+    url: str = DATASET_URL,
+    timeout: float = 60.0,
+) -> Path:
+    """Download and safely extract the UCI Online News Popularity dataset if missing."""
     data_path = Path(data_dir)
     csv_path = data_path / "OnlineNewsPopularity" / "OnlineNewsPopularity.csv"
     if csv_path.exists():
         return csv_path
 
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        raise ValueError(f"Only HTTPS download URLs are permitted, got scheme '{parsed.scheme}'.")
+
     data_path.mkdir(parents=True, exist_ok=True)
     zip_path = data_path / "OnlineNewsPopularity.zip"
     if not zip_path.exists():
-        urllib.request.urlretrieve(DATASET_URL, zip_path)
+        tmp_path = data_path / "OnlineNewsPopularity.zip.part"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response, open(tmp_path, "wb") as out_f:
+                shutil.copyfileobj(response, out_f)
+            tmp_path.replace(zip_path)
+        except Exception:
+            if tmp_path.exists():
+                tmp_path.unlink()
+            raise
 
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(data_path)
+    _safe_extract_zip(zip_path, data_path)
 
     if not csv_path.exists():
         raise FileNotFoundError(
@@ -132,6 +163,10 @@ def prepare_dataset(
     """
     if task not in {"classification", "regression"}:
         raise ValueError("task must be 'classification' or 'regression'.")
+    if not (0.0 < test_size < 1.0):
+        raise ValueError("test_size must be strictly between 0 and 1.")
+    if val_size < 0.0 or (test_size + val_size) >= 1.0:
+        raise ValueError("val_size must be >= 0 and test_size + val_size must be < 1.")
     if TARGET_COLUMN not in df.columns:
         raise ValueError(f"Expected target column '{TARGET_COLUMN}' in DataFrame.")
 

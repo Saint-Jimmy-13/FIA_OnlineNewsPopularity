@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -50,6 +51,7 @@ from ml_from_scratch import (
     rmse,
     stable_sigmoid,
 )
+from ml_from_scratch.data import _safe_extract_zip, download_dataset
 
 
 def _finite_diff_check(model, X: np.ndarray, y: np.ndarray, eps: float = 1e-6) -> float:
@@ -300,3 +302,75 @@ def test_neural_network_training_converges() -> None:
     reg.fit(Xr_tr, yr_tr, learning_rate=0.05, epochs=400, batch_size=64, optimizer="adam")
     assert reg.loss_history_[-1] < reg.loss_history_[0] * 0.05
     assert r2_score(yr_te, reg.predict(Xr_te)) > 0.95
+
+
+def test_safe_extract_zip_blocks_zip_slip_and_non_https_urls(tmp_path) -> None:
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../escaped.txt", "malicious")
+
+    extract_dir = tmp_path / "out"
+    extract_dir.mkdir()
+    with pytest.raises(ValueError, match="Unsafe path traversal"):
+        _safe_extract_zip(evil_zip, extract_dir)
+    assert not (tmp_path / "escaped.txt").exists()
+
+    abs_zip = tmp_path / "abs.zip"
+    with zipfile.ZipFile(abs_zip, "w") as zf:
+        zf.writestr("/tmp/abs_escape.txt", "malicious")
+    with pytest.raises(ValueError, match="Unsafe absolute path"):
+        _safe_extract_zip(abs_zip, extract_dir)
+
+    with pytest.raises(ValueError, match="Only HTTPS"):
+        download_dataset(data_dir=tmp_path / "d", url="http://example.com/data.zip")
+
+
+def test_metrics_reject_shape_mismatch_and_empty_inputs() -> None:
+    y1 = np.array([1.0, 2.0, 3.0])
+    y2 = np.array([[1.0], [2.0], [3.0]])
+    for fn in (accuracy, f1_score_binary, rmse, mae, r2_score):
+        with pytest.raises(ValueError):
+            fn(y1, y2)
+        with pytest.raises(ValueError):
+            fn(np.array([]), np.array([]))
+
+
+def test_linear_and_logistic_classifiers_handle_arbitrary_binary_labels() -> None:
+    X = np.array([[-2.0], [-1.0], [1.0], [2.0]])
+    for labels in (np.array([-1, -1, 1, 1]), np.array([2, 2, 3, 3])):
+        lc = MyLinearClassifier(learning_rate=0.1, n_iters=500).fit(X, labels)
+        assert np.array_equal(lc.predict(X), labels)
+
+        lr = MyLogisticRegression(learning_rate=0.5, n_iters=500).fit(X, labels)
+        assert np.array_equal(lr.predict(X), labels)
+
+    # Non-binary labels must raise ValueError
+    y_three = np.array([0, 1, 2, 0])
+    with pytest.raises(ValueError, match="exactly 2 classes"):
+        MyLinearClassifier().fit(X, y_three)
+    with pytest.raises(ValueError, match="exactly 2 classes"):
+        MyLogisticRegression().fit(X, y_three)
+
+
+def test_linear_regression_divergence_guard() -> None:
+    X = np.array([[10.0], [20.0], [30.0], [40.0]])
+    y = np.array([1.0, 2.0, 3.0, 4.0])
+    model = MyLinearRegression(learning_rate=1e6, n_iters=200)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with pytest.raises(ValueError, match="diverged"):
+            model.fit(X, y)
+
+
+def test_neural_network_input_validation_and_consistent_loss_history() -> None:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(20, 4))
+    y = rng.normal(size=(20,))
+    reg = MyNeuralNetworkRegressor(input_size=4, hidden_sizes=[6], random_state=0)
+    with pytest.raises(ValueError, match="Expected 2D input with 4 features"):
+        reg.fit(rng.normal(size=(20, 3)), y, epochs=2)
+
+    reg.fit(X, y, learning_rate=0.05, epochs=5, batch_size=None)
+    # Post-update loss recorded at the end of the final epoch must match current model loss
+    final_pred = reg._forward_pass(X)[0][-1]
+    assert reg.loss_history_[-1] == pytest.approx(reg._compute_loss(y.reshape(-1, 1), final_pred))

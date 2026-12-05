@@ -33,7 +33,8 @@ class _BaseKNN:
 
     def _kneighbors_indices_batch(self, X_batch: np.ndarray) -> np.ndarray:
         """Compute indices of the k nearest training points for a batch of queries."""
-        assert self.X_train_ is not None and self._train_sq_norms is not None
+        if self.X_train_ is None or self._train_sq_norms is None:
+            raise RuntimeError("Model must be fitted before querying neighbors.")
         batch_sq_norms = np.sum(X_batch ** 2, axis=1, keepdims=True)
         # ||a - b||^2 = ||a||^2 + ||b||^2 - 2 a·b (monotonic with Euclidean distance)
         sq_dists = batch_sq_norms + self._train_sq_norms[None, :] - 2.0 * (X_batch @ self.X_train_.T)

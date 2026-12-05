@@ -106,6 +106,10 @@ class MyLinearRegression:
         n_iters: int = 5000,
         tol: float = 1e-8,
     ) -> None:
+        if learning_rate <= 0:
+            raise ValueError("learning_rate must be positive.")
+        if n_iters < 1:
+            raise ValueError("n_iters must be at least 1.")
         self.regularization = regularization
         self.learning_rate = learning_rate
         self.n_iters = n_iters
@@ -115,7 +119,8 @@ class MyLinearRegression:
         self.loss_history_: list[float] = []
 
     def _compute_loss(self, X: np.ndarray, y: np.ndarray) -> float:
-        assert self.weights_ is not None
+        if self.weights_ is None:
+            raise RuntimeError("Model weights are not initialized.")
         residual = X @ self.weights_ + self.bias_ - y
         mse_term = 0.5 * float(np.mean(residual ** 2))
         reg_term = (
@@ -153,6 +158,10 @@ class MyLinearRegression:
 
             if i % 50 == 0 or i == self.n_iters - 1:
                 loss = self._compute_loss(X_arr, y_arr)
+                if not np.isfinite(loss):
+                    raise ValueError(
+                        "Gradient descent diverged (non-finite loss). Try a smaller learning_rate."
+                    )
                 self.loss_history_.append(loss)
                 if abs(prev_loss - loss) < self.tol:
                     break
@@ -225,13 +234,35 @@ class MyElasticNet(MyLinearRegression):
 class MyLinearClassifier(MyLinearRegression):
     """Binary classifier via least-squares linear regression with thresholding.
 
-    Encodes binary labels {0, 1} as {-1, +1}, fits continuous linear predictions
-    by minimizing regularized MSE, and classifies via sign(X w + b >= 0) at inference.
+    Encodes any two distinct binary class labels as {-1, +1}, fits continuous
+    linear predictions by minimizing regularized MSE, and classifies via
+    sign(X w + b >= 0) at inference.
     """
+
+    def __init__(
+        self,
+        regularization: Optional[Penalty] = None,
+        learning_rate: float = 0.05,
+        n_iters: int = 5000,
+        tol: float = 1e-8,
+    ) -> None:
+        super().__init__(
+            regularization=regularization,
+            learning_rate=learning_rate,
+            n_iters=n_iters,
+            tol=tol,
+        )
+        self.classes_: Optional[np.ndarray] = None
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "MyLinearClassifier":
         y_arr = np.asarray(y)
-        y_signed = np.where(y_arr == 1, 1.0, -1.0)
+        classes = np.unique(y_arr)
+        if classes.size != 2:
+            raise ValueError(
+                f"MyLinearClassifier requires exactly 2 classes, got {classes.size}: {classes.tolist()}."
+            )
+        self.classes_ = classes
+        y_signed = np.where(y_arr == self.classes_[1], 1.0, -1.0)
         super().fit(X, y_signed)
         return self
 
@@ -239,8 +270,10 @@ class MyLinearClassifier(MyLinearRegression):
         return super().predict(X)
 
     def predict(self, X: np.ndarray) -> np.ndarray:
+        if self.classes_ is None:
+            raise RuntimeError("Model must be fitted before calling predict.")
         scores = self.decision_function(X)
-        return (scores >= 0.0).astype(np.int64)
+        return np.where(scores >= 0.0, self.classes_[1], self.classes_[0])
 
 
 class MyLassoClassifier(MyLinearClassifier):
@@ -312,6 +345,10 @@ class MyLogisticRegression:
         alpha: float = 0.0,
         tol: float = 1e-8,
     ) -> None:
+        if learning_rate <= 0:
+            raise ValueError("learning_rate must be positive.")
+        if n_iters < 1:
+            raise ValueError("n_iters must be at least 1.")
         if alpha < 0:
             raise ValueError("alpha must be non-negative.")
         self.learning_rate = learning_rate
@@ -320,10 +357,12 @@ class MyLogisticRegression:
         self.tol = tol
         self.weights_: Optional[np.ndarray] = None
         self.bias_: float = 0.0
+        self.classes_: Optional[np.ndarray] = None
         self.loss_history_: list[float] = []
 
     def _compute_loss(self, probs: np.ndarray, y: np.ndarray) -> float:
-        assert self.weights_ is not None
+        if self.weights_ is None:
+            raise RuntimeError("Model weights are not initialized.")
         p = np.clip(probs, 1e-15, 1.0 - 1e-15)
         bce = -float(np.mean(y * np.log(p) + (1.0 - y) * np.log(1.0 - p)))
         reg = 0.5 * self.alpha * float(np.sum(self.weights_ ** 2))
@@ -331,7 +370,14 @@ class MyLogisticRegression:
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "MyLogisticRegression":
         X_arr = np.asarray(X, dtype=np.float64)
-        y_arr = np.asarray(y, dtype=np.float64)
+        y_raw = np.asarray(y)
+        classes = np.unique(y_raw)
+        if classes.size != 2:
+            raise ValueError(
+                f"MyLogisticRegression requires exactly 2 classes, got {classes.size}: {classes.tolist()}."
+            )
+        self.classes_ = classes
+        y_arr = (y_raw == self.classes_[1]).astype(np.float64)
         n_samples, n_features = X_arr.shape
 
         self.weights_ = np.zeros(n_features, dtype=np.float64)
@@ -352,6 +398,10 @@ class MyLogisticRegression:
 
             if i % 50 == 0 or i == self.n_iters - 1:
                 loss = self._compute_loss(probs, y_arr)
+                if not np.isfinite(loss):
+                    raise ValueError(
+                        "Gradient descent diverged (non-finite loss). Try a smaller learning_rate."
+                    )
                 self.loss_history_.append(loss)
                 if abs(prev_loss - loss) < self.tol:
                     break
@@ -366,4 +416,7 @@ class MyLogisticRegression:
         return stable_sigmoid(X_arr @ self.weights_ + self.bias_)
 
     def predict(self, X: np.ndarray, threshold: float = 0.5) -> np.ndarray:
-        return (self.predict_proba(X) >= threshold).astype(np.int64)
+        if self.classes_ is None:
+            raise RuntimeError("Model must be fitted before calling predict.")
+        probs = self.predict_proba(X)
+        return np.where(probs >= threshold, self.classes_[1], self.classes_[0])
